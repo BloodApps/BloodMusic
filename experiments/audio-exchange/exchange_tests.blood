@@ -117,14 +117,18 @@ test "cycles count only while the interface measures" {
     assert stats.work_max_ns == 1000
 }
 
+// One test for both, because each keeps two cores busy: side by side they starve each other on a
+// machine with two cores, such as a small CI runner.
+// One test for both checks, because each keeps two cores busy: side by side they starve each other
+// on a machine with two cores, such as a small CI runner.
 @timeout(ms: 60000)
-test "ten million commands cross two threads in order" {
-    let total: u64 = 10_000_000
-    let controls = Controls.open(64)?
-    let handle = controls.handle()
-    let torn: u64 = 0
-    let moments: u64 = 0
+test "two threads: commands cross in order, and no peak is lost" {
     provide { std.tasks.PoolTasks } {
+        let total: u64 = 10_000_000
+        let controls = Controls.open(64)?
+        let handle = controls.handle()
+        let torn: u64 = 0
+        let moments: u64 = 0
         let stop = Atomic.new(false)
         scope {
             let audio = fork {
@@ -151,49 +155,48 @@ test "ten million commands cross two threads in order" {
             stop.store(true, .Release)
             assert std.tasks.Task.join_ok(move audio) == 0
         }
+        let report = controls.close()
+        assert torn == 0
+        // The interface saw the audio side move on while it was still sending.
+        assert moments > 1000
+        assert report.sent == total
+        assert report.applied == total
+        assert report.is_intact()
+        no_peak_is_lost()?
     }
-    let report = controls.close()
-    assert torn == 0
-    // The interface saw the audio side move on while it was still sending.
-    assert moments > 1000
-    assert report.sent == total
-    assert report.applied == total
-    assert report.is_intact()
 }
 
-@timeout(ms: 60000)
-test "no peak is lost when the interface takes it at the same moment" {
+/// Takes the held peak while the audio side publishes, and checks that the higher one always arrives.
+priv fn no_peak_is_lost() needs { std.tasks.Tasks } fails { NoBox } {
     let rounds: u64 = 1_000_000
     let controls = Controls.open(2)?
     let exchange = controls.shared.share()
     let lost: u64 = 0
-    provide { std.tasks.PoolTasks } {
-        // Rounds that the audio side has published, and rounds that the interface has checked.
-        let published: Atomic<u64> = Atomic.new(0)
-        let checked: Atomic<u64> = Atomic.new(0)
-        scope {
-            let audio = fork {
-                let mine = exchange.share()
-                for round in 1..=rounds {
-                    // The second peak replaces the first, unless the interface takes that in between.
-                    mine.with { e =>
-                        publish(e, Meter { sequence: 0, peak: 1.0 })
-                        publish(e, Meter { sequence: 0, peak: (round % 1000 + 2).to_f32() })
-                    }
-                    published.store(round, .Release)
-                    while checked.load(.Acquire) != round {}
-                }
-                Shared.release(move mine)
-            }
+    // Rounds that the audio side has published, and rounds that the interface has checked.
+    let published: Atomic<u64> = Atomic.new(0)
+    let checked: Atomic<u64> = Atomic.new(0)
+    scope {
+        let audio = fork {
+            let mine = exchange.share()
             for round in 1..=rounds {
-                let highest: f32 = 0.0
-                while published.load(.Acquire) != round { highest = std.num.max(highest, controls.take_peak()) }
-                highest = std.num.max(highest, controls.take_peak())
-                if highest != (round % 1000 + 2).to_f32() { lost = lost + 1 }
-                checked.store(round, .Release)
+                // The second peak replaces the first, unless the interface takes that in between.
+                mine.with { e =>
+                    publish(e, Meter { sequence: 0, peak: 1.0 })
+                    publish(e, Meter { sequence: 0, peak: (round % 1000 + 2).to_f32() })
+                }
+                published.store(round, .Release)
+                while checked.load(.Acquire) != round {}
             }
-            std.tasks.Task.join_ok(move audio)
+            Shared.release(move mine)
         }
+        for round in 1..=rounds {
+            let highest: f32 = 0.0
+            while published.load(.Acquire) != round { highest = std.num.max(highest, controls.take_peak()) }
+            highest = std.num.max(highest, controls.take_peak())
+            if highest != (round % 1000 + 2).to_f32() { lost = lost + 1 }
+            checked.store(round, .Release)
+        }
+        std.tasks.Task.join_ok(move audio)
     }
     Shared.release(move exchange)
     let _ = controls.close()
