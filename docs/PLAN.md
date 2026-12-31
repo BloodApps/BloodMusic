@@ -27,14 +27,34 @@ BloodMusic is a music production app for people who make their own songs: as dir
 
 ## Kind and platforms
 
-A desktop app written in Blood. Linux with PipeWire first, later Windows, and macOS 15 or newer on Apple Silicon. Short audio buffers have been measured to work from Blood on PipeWire: no dropouts at 64, 128 and 256 samples at 48 kHz over 30 seconds of silence with a very small load.
+A desktop app written in Blood. Linux with PipeWire first, later Windows, and macOS 15 or newer on Apple Silicon. Short audio buffers have been measured to work from Blood on PipeWire, see Audio.
 
 ## Audio
 
 - A small C layer between PipeWire (JACK API) and Blood; the real-time thread calls Blood code directly. CoreAudio on macOS, ASIO or WASAPI on Windows.
 - Nothing is allocated in the audio thread, and tests check that. The audio engine runs apart from the interface.
 - The Blood package `audio` brings filters, synths, a limiter and WAV.
-- Not tested yet: passing data between the interface and the audio thread.
+
+### Data between the interface and the audio thread
+
+Tested with the throwaway program in [experiments/audio-exchange](../experiments/audio-exchange/README.md):
+
+- Commands go through a bounded queue of Blood atomics with one writer and one reader. When it is full, the new command is refused and the interface can send it again.
+- Meters come back in one 64-bit atomic (peak level and number of the last applied command), so the two always belong together. A second atomic holds the highest peak until the interface takes it.
+- The audio thread's state lives in a `std.hot` box, and the C layer only knows its number. C is needed for the PipeWire stream and for the measurements, not for the exchange.
+- Not for the audio thread: `std.sync.Channel`, `std.sync.Mutex` and `std.mem.Arena`. On a PipeWire thread an arena maps and unmaps memory in every block, and `std.perf.heap_allocs` does not see it. A test therefore replaces `malloc` and `mmap` and counts them on a plain C thread.
+- The driver's xrun counter misses cycles that only this program misses, so the clock position has to be watched too.
+- The compiler checks that only shareable data crosses the threads. The memory ordering of the queue rests on our care and is only tested on x86, so test it on ARM before macOS.
+
+Measured on a desktop PC (PipeWire 1.6.12, 48 kHz, real-time FIFO priority), 60 seconds each, with muted output and a very small load. Every run had no dropouts, no xruns and no allocation, and applied every accepted command in order.
+
+| Samples per block | Runs | Longest callback |
+|---|---|---|
+| 128 | 3, plus 1 with all 32 threads of the processor busy | 0.11 ms |
+| 64 | 1 | 0.04 ms |
+| 256 | 1 | 0.01 ms |
+
+This says nothing yet about a full engine with plugins and effects.
 
 ## Plugins
 
