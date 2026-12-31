@@ -1,0 +1,12 @@
+namespace app
+
+/// The line the app prints when it starts. There is no window yet.
+pub fn banner() -> str {
+    "BloodMusic\n"
+}
+
+/// Prints `banner` to standard output and exits.
+/// Fails when standard output cannot be written.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(banner())?
+}
