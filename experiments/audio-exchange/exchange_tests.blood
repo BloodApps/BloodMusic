@@ -1,0 +1,204 @@
+namespace audio_exchange
+
+/// Test code in allocations.c.
+priv extern service Probe {
+    /// Runs `blocks` whole cycles on a new thread that Blood knows nothing about, like PipeWire's.
+    /// Answers how often that thread got or gave back memory, from Blood, the C library or the kernel.
+    /// `provoke` adds a `malloc` with 1 and an `mmap` with 2 to each cycle, to test the counter.
+    fn run(handle: u64, blocks: u64, provoke: i32) -> u64 = "audio_exchange_probe"
+}
+
+test "a parameter change sets the metered level, and the output stays silent" {
+    let controls = Controls.open(8)?
+    let out: [f32; 256] = [1.0f32; 256]
+    assert render(controls.handle(), mut out) == RENDERED
+    assert controls.meter() == Meter { sequence: 0, peak: 0.0 }
+
+    assert controls.set_gain(0.25)
+    assert render(controls.handle(), mut out) == RENDERED
+    assert controls.meter() == Meter { sequence: 1, peak: 0.25 }
+    for sample in out { assert sample == 0.0 }
+    let _ = controls.close()
+}
+
+test "a full queue refuses the new command and keeps the accepted ones" {
+    let controls = Controls.open(4)?
+    for i in 1..=4 { assert controls.set_gain(i.to_f32()) }
+    assert !controls.set_gain(9.0)
+
+    let out: [f32; 256] = [0.0f32; 256]
+    assert render(controls.handle(), mut out) == RENDERED
+    assert controls.meter() == Meter { sequence: 4, peak: 4.0 }
+    assert controls.set_gain(5.0)
+    assert render(controls.handle(), mut out) == RENDERED
+    assert controls.meter() == Meter { sequence: 5, peak: 5.0 }
+
+    let report = controls.close()
+    assert report.sent == 5
+    assert report.rejected == 1
+    assert report.applied == 5
+    assert report.is_intact()
+}
+
+test "a command that never arrived shows up in the report" {
+    let controls = Controls.open(4)?
+    assert controls.set_gain(0.5)
+    assert !controls.close().is_intact()
+}
+
+test "the held peak survives quieter blocks until it is taken" {
+    let controls = Controls.open(4)?
+    let out: [f32; 256] = [0.0f32; 256]
+    for gain in [0.75f32, 0.125f32] {
+        assert controls.set_gain(gain)
+        assert render(controls.handle(), mut out) == RENDERED
+    }
+    assert controls.meter().peak == 0.125
+    assert controls.take_peak() == 0.75
+    assert controls.take_peak() == 0.0
+    let _ = controls.close()
+}
+
+test "a stale handle is refused and leaves silence" {
+    let controls = Controls.open(4)?
+    let handle = controls.handle()
+    let _ = controls.close()
+    let out: [f32; 256] = [1.0f32; 256]
+    assert render(handle, mut out) == REFUSED
+    for sample in out { assert sample == 0.0 }
+}
+
+test "Blood's heap is not used by a block" {
+    let controls = Controls.open(64)?
+    let out: [f32; 256] = [0.0f32; 256]
+    for block in 0..1000 {
+        for i in 0..70 { let _ = controls.set_gain((block + i).to_f32()) }
+        // `render` itself answers `ALLOCATED` when the count moved.
+        let before = std.perf.heap_allocs()
+        assert render(controls.handle(), mut out) == RENDERED
+        assert std.perf.heap_allocs() == before
+    }
+    assert controls.close().is_intact()
+    // The counter does move when something allocates.
+    let before = std.perf.heap_allocs()
+    let block: Vec<f32> = Vec.with_capacity(128)
+    assert std.perf.heap_allocs() > before
+    assert block.is_empty()
+}
+
+test "a foreign audio thread gets no memory from anywhere" {
+    let controls = Controls.open(64)?
+    for i in 0..10 { assert controls.set_gain(gain_for(i + 1)) }
+    controls.measure(true)
+    provide { Probe } {
+        assert Probe.run(controls.handle(), 100, 0) == 0
+        // The counter does move when something allocates or frees, maps or unmaps.
+        assert Probe.run(controls.handle(), 100, 1) == 200
+        assert Probe.run(controls.handle(), 100, 2) == 200
+    }
+    let report = controls.close()
+    assert report.applied == 10
+    assert report.stats.calls == 300
+}
+
+test "cycles count only while the interface measures" {
+    let controls = Controls.open(4)?
+    began(controls.handle(), 1, RATE, 0, 128, 0, 0 * 20_833)
+    ended(controls.handle(), 0, 1000, true)
+    controls.measure(true)
+    began(controls.handle(), 1, RATE, 256, 128, 0, 256 * 20_833)
+    ended(controls.handle(), 256, 256 * 20_833 + 1000, true)
+    controls.measure(false)
+    began(controls.handle(), 1, RATE, 1280, 128, 0, 1280 * 20_833)
+    let stats = controls.close().stats
+    assert stats.calls == 1
+    assert stats.dropouts == 1
+    assert stats.allocating == 1
+    assert stats.work_max_ns == 1000
+}
+
+// One test for both, because each keeps two cores busy: side by side they starve each other on a
+// machine with two cores, such as a small CI runner.
+// One test for both checks, because each keeps two cores busy: side by side they starve each other
+// on a machine with two cores, such as a small CI runner.
+@timeout(ms: 60000)
+test "two threads: commands cross in order, and no peak is lost" {
+    provide { std.tasks.PoolTasks } {
+        let total: u64 = 10_000_000
+        let controls = Controls.open(64)?
+        let handle = controls.handle()
+        let torn: u64 = 0
+        let moments: u64 = 0
+        let stop = Atomic.new(false)
+        scope {
+            let audio = fork {
+                // Blocks of one frame, so that the audio side nearly always waits for the next command
+                // and meets the interface in the middle of writing it.
+                let out: [f32; 2] = [0.0f32; 2]
+                let bad: u64 = 0
+                while !stop.load(.Acquire) {
+                    if render(handle, mut out) != RENDERED { bad = bad + 1 }
+                }
+                // Drains what was sent before the stop.
+                if render(handle, mut out) != RENDERED { bad = bad + 1 }
+                bad
+            }
+            let sequence: u64 = 0
+            let last: u32 = 0
+            while sequence < total {
+                if controls.set_gain(gain_for(sequence + 1)) { sequence = sequence + 1 }
+                let meter = controls.meter()
+                if meter.peak != gain_for(meter.sequence.to_u64()) || meter.sequence < last { torn = torn + 1 }
+                if meter.sequence != last { moments = moments + 1 }
+                last = meter.sequence
+            }
+            stop.store(true, .Release)
+            assert std.tasks.Task.join_ok(move audio) == 0
+        }
+        let report = controls.close()
+        assert torn == 0
+        // The interface saw the audio side move on while it was still sending.
+        assert moments > 1000
+        assert report.sent == total
+        assert report.applied == total
+        assert report.is_intact()
+        no_peak_is_lost()?
+    }
+}
+
+/// Takes the held peak while the audio side publishes, and checks that the higher one always arrives.
+priv fn no_peak_is_lost() needs { std.tasks.Tasks } fails { NoBox } {
+    let rounds: u64 = 1_000_000
+    let controls = Controls.open(2)?
+    let exchange = controls.shared.share()
+    let lost: u64 = 0
+    // Rounds that the audio side has published, and rounds that the interface has checked.
+    let published: Atomic<u64> = Atomic.new(0)
+    let checked: Atomic<u64> = Atomic.new(0)
+    scope {
+        let audio = fork {
+            let mine = exchange.share()
+            for round in 1..=rounds {
+                // The second peak replaces the first, unless the interface takes that in between.
+                mine.with { e =>
+                    publish(e, Meter { sequence: 0, peak: 1.0 })
+                    publish(e, Meter { sequence: 0, peak: (round % 1000 + 2).to_f32() })
+                }
+                published.store(round, .Release)
+                while checked.load(.Acquire) != round {}
+            }
+            Shared.release(move mine)
+        }
+        for round in 1..=rounds {
+            let highest: f32 = 0.0
+            while published.load(.Acquire) != round { highest = std.num.max(highest, controls.take_peak()) }
+            highest = std.num.max(highest, controls.take_peak())
+            if highest != (round % 1000 + 2).to_f32() { lost = lost + 1 }
+            checked.store(round, .Release)
+        }
+        std.tasks.Task.join_ok(move audio)
+    }
+    Shared.release(move exchange)
+    let _ = controls.close()
+    assert lost == 0
+}

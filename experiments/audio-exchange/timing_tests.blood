@@ -1,0 +1,92 @@
+namespace audio_exchange
+
+priv fn cycle_at(position: u64, now_ns: u64) -> Cycle {
+    Cycle { clock: 1, rate: RATE, position, duration: 128, xrun: 0, now_ns }
+}
+
+/// Runs cycles that start on time at `positions` and end at once, all measured but the first.
+priv fn after(positions: [u64]) -> Stats {
+    let timing = Timing {}
+    for i in 0..positions.len() {
+        timing.began(cycle_at(positions[i], i * 2_666_667), i > 0)
+        timing.ended(positions[i], i * 2_666_667 + 1000, false)
+    }
+    timing.stats.clone()
+}
+
+test "cycles in a row are clean" {
+    assert after([128, 256, 384, 512]) == Stats {
+        calls: 3, work_max_ns: 1000, work_total_ns: 3000, quantum_min: 128, quantum_max: 128, rate: RATE
+    }
+}
+
+test "a gap counts the cycles that are missing" {
+    assert after([128, 256, 384 + 128, 640]).dropouts == 1
+    assert after([128, 256 + 112 * 128, 384 + 112 * 128]).dropouts == 112
+    // Part of a cycle is a dropout, too.
+    assert after([128, 256 + 1]).dropouts == 1
+}
+
+test "a jump back is a dropout, a second wake-up in the same cycle is not" {
+    assert after([1280, 128, 256]).dropouts == 1
+    assert after([128, 256, 256, 384]).dropouts == 0
+}
+
+test "a cycle that ends after the next one has begun is a dropout" {
+    let timing = Timing {}
+    timing.began(cycle_at(0, 0), false)
+    timing.ended(0, 1000, false)
+    timing.began(cycle_at(128, 2_666_667), true)
+    timing.ended(256, 6_000_000, false)
+    assert timing.stats.dropouts == 1
+    // The next callback comes late, for the cycle that has begun already.
+    timing.began(cycle_at(256, 6_100_000), true)
+    timing.ended(256, 6_101_000, false)
+    assert timing.stats.dropouts == 1
+}
+
+test "an overrun and the gap that it leaves are counted once" {
+    let timing = Timing {}
+    timing.began(cycle_at(0, 0), true)
+    timing.ended(256, 6_000_000, false)
+    assert timing.stats.dropouts == 2
+    timing.began(cycle_at(384, 8_000_000), true)
+    assert timing.stats.dropouts == 2
+    timing.ended(384, 8_001_000, false)
+    timing.began(cycle_at(640, 13_333_333), true)
+    assert timing.stats.dropouts == 3
+}
+
+test "a new driver is a clock change and not a dropout" {
+    let timing = Timing {}
+    timing.began(cycle_at(128, 0), true)
+    timing.ended(128, 1000, false)
+    timing.began(Cycle { clock: 2, ..cycle_at(99, 2_666_667) }, true)
+    timing.ended(99, 2_667_667, false)
+    assert timing.stats.clock_changes == 1
+    assert timing.stats.dropouts == 0
+}
+
+test "xruns, late starts, allocations and other rates are counted" {
+    let timing = Timing {}
+    timing.began(cycle_at(0, 0), false)
+    timing.ended(0, 1000, false)
+    timing.began(Cycle { xrun: 5, ..cycle_at(128, 4_000_001) }, true)
+    timing.ended(128, 4_001_001, true)
+    timing.began(Cycle { xrun: 5, rate: 44_100, duration: 256, ..cycle_at(256, 6_666_668) }, true)
+    timing.ended(256, 6_670_668, false)
+    timing.began(Cycle { xrun: 5, ..cycle_at(512, 12_000_002) }, true)
+    timing.ended(512, 12_001_002, false)
+    assert timing.stats == Stats {
+        calls: 3, xruns: 1, late: 1, allocating: 1, work_max_ns: 4000, work_total_ns: 6000
+        quantum_min: 128, quantum_max: 256, rate: 44_100
+    }
+}
+
+test "nothing counts before the measurement" {
+    let timing = Timing {}
+    timing.began(cycle_at(128, 0), false)
+    timing.ended(1280, 99_000_000, true)
+    timing.began(Cycle { clock: 2, xrun: 9, ..cycle_at(7, 99_000_001) }, false)
+    assert timing.stats == Stats {}
+}

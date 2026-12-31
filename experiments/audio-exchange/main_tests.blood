@@ -1,0 +1,90 @@
+namespace audio_exchange
+
+priv fn good_run() -> Outcome {
+    Outcome {
+        frames: 128
+        report: Report {
+            sent: 200, rejected: 3, applied: 200, reordered: 0, same_content: true, loudest: 0.75
+            stats: Stats { calls: 375, late: 1, quantum_min: 128, quantum_max: 128, rate: RATE }
+        }
+        device: Device { policy: 1, priority: 88, clock: "clock", unfilled: 0 }
+        seen: Seen { meter: Meter { sequence: 200, peak: gain_for(200) }, peak: 0.75, torn: 0, measured_ns: 1_000_000_000 }
+    }
+}
+
+priv fn with_stats(change: (mut Stats) -> ()) -> Vec<str> {
+    let run = good_run()
+    change(mut run.report.stats)
+    run.problems()
+}
+
+priv fn with_report(change: (mut Report) -> ()) -> Vec<str> {
+    let run = good_run()
+    change(mut run.report)
+    run.problems()
+}
+
+test "a clean run has no problems, and late callbacks and refused commands are none" {
+    assert good_run().problems().is_empty()
+}
+
+test "every fault of the audio thread is a problem" {
+    assert with_stats({ mut s => s.calls = 0 }) == ["the audio callback never ran"]
+    assert with_stats({ mut s => s.xruns = 1 }) == ["the driver reported xruns"]
+    assert with_stats({ mut s => s.dropouts = 1 }) == ["cycles were missed or finished too late"]
+    assert with_stats({ mut s => s.clock_changes = 1 }) == ["another driver took over during the run"]
+    assert with_stats({ mut s => s.allocating = 1 }) == ["the audio thread allocated or freed memory"]
+    assert with_stats({ mut s => s.quantum_max = 256 }) == ["PipeWire used another buffer size"]
+    assert with_stats({ mut s => s.rate = 44_100 }) == ["the driver did not run at 48000 Hz"]
+}
+
+test "a break in the audio is a problem, a cut cycle at each end is not" {
+    assert with_stats({ mut s => s.calls = 373 }).is_empty()
+    assert with_stats({ mut s => s.calls = 372 }) == ["the audio stood still for a while"]
+    // Another buffer size needs another number of calls, and is a single problem.
+    assert with_stats({ mut s =>
+        s.calls = 47
+        s.quantum_min = 1024
+        s.quantum_max = 1024
+    }) == ["PipeWire used another buffer size"]
+    // Five seconds in which more than one went missing.
+    let run = good_run()
+    run.seen.measured_ns = 5_000_000_000
+    run.report.stats.calls = 1769
+    assert run.problems() == ["the audio stood still for a while"]
+}
+
+test "a run without real-time scheduling or with an empty block is a problem" {
+    for policy in [-1i32, 0, 3] {
+        let run = good_run()
+        run.device.policy = policy
+        assert run.problems() == ["the audio thread had no real-time scheduling"]
+    }
+    let run = good_run()
+    run.device.unfilled = 1
+    assert run.problems() == ["the callback could not fill a block"]
+}
+
+test "every fault of the exchange is a problem" {
+    assert with_report({ mut r => r.applied = 199 }) == ["commands were lost, reordered or changed"]
+    assert with_report({ mut r => r.reordered = 1 }) == ["commands were lost, reordered or changed"]
+    assert with_report({ mut r => r.same_content = false }) == ["commands were lost, reordered or changed"]
+    assert with_report({ mut r => r.loudest = 1.0 }) == ["the held peak missed the loudest block"]
+    let run = good_run()
+    run.seen.torn = 1
+    assert run.problems() == ["a meter did not belong to its command"]
+    run.seen.torn = 0
+    run.seen.meter = Meter { sequence: 199, peak: gain_for(199) }
+    assert run.problems() == ["the meter never showed the last command"]
+    run.seen.meter = Meter { sequence: 200, peak: 0.0 }
+    assert run.problems() == ["the last parameter did not reach the sound"]
+}
+
+test "the arguments default to 128 frames and 60 seconds" {
+    assert parse_args([]) == .Some((128, 60))
+    assert parse_args(["256"]) == .Some((256, 60))
+    assert parse_args(["64", "5"]) == .Some((64, 5))
+    assert parse_args(["0"]) == .None
+    assert parse_args(["64", "x"]) == .None
+    assert parse_args(["64", "5", "1"]) == .None
+}

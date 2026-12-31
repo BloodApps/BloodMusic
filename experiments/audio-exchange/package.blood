@@ -1,0 +1,17 @@
+Package {
+    name: "audio_exchange"
+    version: "0.1.0"
+    entry: "audio_exchange.main"
+    // `.Env` for the arguments, `.Clock` to wait between commands, `.Stdio` for the result line.
+    caps: [.Clock, .Env, .Stdio]
+    // The tests run the audio side on a second thread.
+    test_caps: [.Scheduler]
+    ffi: Ffi {
+        symbols: ["audio_exchange_*"]
+        linux: Link {
+            c_sources: ["allocations.c", "pipewire.c"]
+            c_flags: ["-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2", "-D_REENTRANT"]
+            libs: ["pipewire-0.3"]
+        }
+    }
+}

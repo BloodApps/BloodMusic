@@ -14,7 +14,16 @@ while IFS= read -r manifest; do
 done < <(find . -path ./build -prune -o -name package.blood -print)
 blood check
 blood lint
-blood test
+# experiments/audio-exchange links PipeWire, which only Linux has.
+if [ "$(uname -s)" = Linux ]; then
+  blood test
+  blood build audio_exchange.main -o build/audio-exchange
+else
+  echo "Skipping the tests and the build of experiments/audio-exchange: Linux only" >&2
+  blood test app
+  # The part of the plugin host without C code.
+  blood test experiments/plugin-host/core
+fi
 # Only a build links the program.
 blood build app.main -o build/bloodmusic
 echo "All checks passed"

@@ -1,0 +1,120 @@
+namespace audio_exchange
+
+/// The sample rate that the program asks PipeWire for.
+pub const RATE: u32 = 48_000
+
+/// One cycle of the audio graph, as the clock of its driver shows it when the callback starts.
+@derive(Copy)
+pub struct Cycle {
+    /// Identifies the driver, normally the sound card. Another number means another driver.
+    clock: u32
+    /// Samples per second of the driver.
+    rate: u32
+    /// Frames since the start of the driver.
+    position: u64
+    /// Length of the cycle in frames.
+    duration: u64
+    /// Time the driver itself lost in xruns so far. It leaves out dropouts of this program.
+    xrun: u64
+    /// Monotonic time at the start of the callback.
+    now_ns: u64
+}
+
+/// How the measured callbacks went.
+@derive(Eq, Show)
+pub struct Stats {
+    /// Measured callbacks.
+    calls: u64 = 0
+    /// Cycles in which the driver reported an xrun of its own.
+    xruns: u64 = 0
+    /// Cycles that this program finished too late or missed.
+    dropouts: u64 = 0
+    /// Callbacks that started more than 1.5 cycles after the one before.
+    late: u64 = 0
+    /// Callbacks that got or gave back memory.
+    allocating: u64 = 0
+    /// Times that another driver took over.
+    clock_changes: u64 = 0
+    /// The longest time from the start of a callback until PipeWire was done with it.
+    work_max_ns: u64 = 0
+    /// These times of all callbacks together.
+    work_total_ns: u64 = 0
+    /// The shortest cycle in frames.
+    quantum_min: u64 = 0
+    /// The longest cycle in frames.
+    quantum_max: u64 = 0
+    /// The sample rate of the driver, or the last one that was not `RATE`.
+    rate: u32 = 0
+}
+
+/// Judges each cycle by the one before. `began` and `ended` take turns.
+pub struct Timing {
+    stats: Stats = Stats {}
+    /// The last cycle, `.None` before the first one.
+    priv last: Option<Cycle> = .None
+    /// Dropouts found at the end of the last cycle.
+    priv overrun: u64 = 0
+    /// Whether the current cycle counts.
+    priv measured: bool = false
+}
+
+/// Notes the start of a cycle. Every cycle has to be given, but only those with `measuring` count.
+pub fn Timing.began(mut t: Timing, cycle: Cycle, measuring: bool) {
+    let last = t.last
+    let overrun = t.overrun
+    t.last = .Some(cycle)
+    t.overrun = 0
+    t.measured = measuring
+    if !measuring { return }
+
+    let s = t.stats.clone()
+    s.calls = s.calls + 1
+    s.quantum_min = if s.calls == 1 { cycle.duration } else { std.num.min(s.quantum_min, cycle.duration) }
+    s.quantum_max = std.num.max(s.quantum_max, cycle.duration)
+    if s.calls == 1 || cycle.rate != RATE { s.rate = cycle.rate }
+    if last is .Some(before) {
+        if before.clock != cycle.clock {
+            // The numbers of two drivers cannot be compared.
+            s.clock_changes = s.clock_changes + 1
+        } else {
+            if before.xrun != cycle.xrun { s.xruns = s.xruns + 1 }
+            let missed = missed_between(before, cycle.position)
+            // The end of the last cycle has found some of them already.
+            if missed > overrun { s.dropouts = s.dropouts + missed - overrun }
+            let passed = std.num.max(cycle.now_ns, before.now_ns) - before.now_ns
+            if passed * before.rate.to_u64() * 2 > before.duration * 3_000_000_000 { s.late = s.late + 1 }
+        }
+    }
+    t.stats = move s
+}
+
+/// Cycles that went by without a callback, when one at `position` follows `before`.
+priv fn missed_between(before: Cycle, position: u64) -> u64 {
+    let expected = before.position + before.duration
+    if position > expected { return cycles(position - expected, before.duration) }
+    // A callback that comes late finds the position of the cycle after its own, and so does the next.
+    if position == expected || position == before.position { 0 } else { 1 }
+}
+
+/// How many cycles of `duration` frames `frames` touches. A length of 0 must not stop
+/// the audio thread, so it counts as 1.
+priv fn cycles(frames: u64, duration: u64) -> u64 {
+    let length = std.num.max(duration, 1)
+    (frames + length - 1) / length
+}
+
+/// Notes the end of the cycle that began last. `position` is what the clock shows now: when it has
+/// moved, the driver began the next cycle before this one was done.
+pub fn Timing.ended(mut t: Timing, position: u64, now_ns: u64, allocated: bool) {
+    let .Some(cycle) = t.last else { return }
+    if !t.measured { return }
+    let work = std.num.max(now_ns, cycle.now_ns) - cycle.now_ns
+    if position > cycle.position { t.overrun = cycles(position - cycle.position, cycle.duration) }
+    let overrun = t.overrun
+    let s = t.stats.clone()
+    s.dropouts = s.dropouts + overrun
+    s.work_max_ns = std.num.max(s.work_max_ns, work)
+    s.work_total_ns = s.work_total_ns + work
+    if allocated { s.allocating = s.allocating + 1 }
+    t.stats = move s
+}

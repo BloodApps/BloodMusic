@@ -1,0 +1,290 @@
+namespace audio_exchange
+
+/// Queued words for each command: the sequence number and the value.
+priv const WORDS: u64 = 2
+
+/// Everything both threads can reach. Every field is an atomic or never changes after `Controls.open`,
+/// which is why the compiler lets two threads share it.
+///
+/// The queue has one writer and one reader. `head` and `tail` count commands since the start and
+/// never wrap; a command lives in the slot `count & mask`. The compiler does not check the
+/// orderings: they rest on these pairs.
+/// - `head`: Release after the slot is written, Acquire before it is read.
+/// - `tail`: Release after the slot is read, Acquire before it is written again.
+priv struct Exchange {
+    /// Commands queued so far. Only the interface writes it.
+    head: std.sync.CachePadded<Atomic<u64>>
+    /// Commands taken so far. Only the audio thread writes it.
+    tail: std.sync.CachePadded<Atomic<u64>>
+    /// The last `Meter` in one word, so that its two halves always belong together.
+    meter: std.sync.CachePadded<Atomic<u64>>
+    /// The bits of the highest level since the interface last took it.
+    peak: Atomic<u32>
+    /// Whether cycles count now. Only the interface writes it.
+    measuring: Atomic<bool>
+    mask: u64
+    slots: Vec<Atomic<u64>>
+}
+
+/// A level measured by the audio thread, with the command that was in force.
+@derive(Copy, Eq, Show)
+pub struct Meter {
+    /// The low 32 bits of the number of the last applied command, 0 before the first one.
+    sequence: u32
+    /// The highest absolute sample of the last block, before the output is muted.
+    peak: f32
+}
+
+priv fn Meter.to_word(m: Meter) -> u64 {
+    (m.sequence.to_u64() << 32) | m.peak.to_bits().to_u64()
+}
+
+priv fn Meter.from_word(word: u64) -> Meter {
+    Meter { sequence: (word >> 32).to_u32(), peak: std.f32.from_bits(word.to_u32()) }
+}
+
+/// What both sides counted, read after the audio thread has stopped.
+pub struct Report {
+    /// Commands that the queue accepted.
+    sent: u64
+    /// Commands that the full queue refused.
+    rejected: u64
+    /// Commands that the audio thread took and applied.
+    applied: u64
+    /// Commands that did not carry the number after the one before.
+    reordered: u64
+    /// Whether both sides saw the same numbers and values in the same order.
+    same_content: bool
+    /// The highest level of all blocks. `Controls.take_peak` must have shown it at some point.
+    loudest: f32
+    /// How the measured callbacks went.
+    stats: Stats
+}
+
+/// Whether every accepted command arrived once, in order and unchanged.
+pub fn Report.is_intact(r: Report) -> bool {
+    r.sent == r.applied && r.reordered == 0 && r.same_content
+}
+
+/// The interface side of the exchange. It is linear and queues through `mut`, so there is only one
+/// writer. End it with `Controls.close`.
+pub linear struct Controls {
+    priv shared: Shared<Exchange>
+    priv handle: u64
+    priv rejected: u64
+    priv digest: u64
+}
+
+/// The audio side of the exchange. It lives in a `std.hot` box, which lends it to one thread at a
+/// time, so there is only one reader.
+priv linear struct AudioSide {
+    shared: Shared<Exchange>
+    applied: u64
+    reordered: u64
+    digest: u64
+    gain: f32
+    phase: u32
+    loudest: f32
+    timing: Timing
+}
+
+/// Blood's table of `std.hot` boxes is full.
+@derive(Copy, Show)
+pub struct NoBox {}
+
+/// Opens an exchange whose queue holds `capacity` commands, a power of two of at least 2.
+/// All memory is allocated here. Give `Controls.handle` to the audio thread.
+/// Fails when the process has no room for another `std.hot` box.
+pub fn Controls.open(capacity: u64) -> Controls fails { NoBox } requires capacity >= 2 && capacity & (capacity - 1) == 0 {
+    let shared = Shared.new(Exchange {
+        head: .{ value: Atomic.new(0) }
+        tail: .{ value: Atomic.new(0) }
+        meter: .{ value: Atomic.new(0) }
+        peak: Atomic.new(0)
+        measuring: Atomic.new(false)
+        mask: capacity - 1
+        slots: std.Vec.zeroed_atomic_u64(capacity * WORDS)
+    })
+    let audio = AudioSide { shared: shared.share(), applied: 0, reordered: 0, digest: 0, gain: 0.0, phase: 0, loudest: 0.0, timing: Timing {} }
+    match std.hot.try_box_new_shared(move audio) {
+        .Ok(handle) => Controls { shared: move shared, handle, rejected: 0, digest: 0 }
+        .Err(refused) => {
+            let AudioSide { shared: audio_shared, .. } = move refused
+            Shared.release(move audio_shared)
+            Shared.release(move shared)
+            fail NoBox {}
+        }
+    }
+}
+
+/// The number that `render` takes to find the audio side. It is stale after `Controls.close`.
+pub fn Controls.handle(c: Controls) -> u64 { c.handle }
+
+/// Queues a new gain for the next block, without waiting.
+/// When the queue is full, it answers `false` and changes nothing: the caller can send again later.
+pub fn Controls.set_gain(mut c: Controls, gain: f32) -> bool {
+    let sequence = c.shared.with { e => e.push(gain) }
+    if sequence == 0 {
+        c.rejected = c.rejected + 1
+        return false
+    }
+    c.digest = digest(c.digest, sequence, gain.to_bits().to_u64())
+    true
+}
+
+/// The level of the last block. Blocks between two calls are missed: use `Controls.take_peak` for them.
+pub fn Controls.meter(c: Controls) -> Meter {
+    // One word carries it all, and nothing else is read because of it, so Relaxed is enough.
+    c.shared.with { e => Meter.from_word(e.meter.value.load(.Relaxed)) }
+}
+
+/// The highest level since the last call, over all blocks. Starts again from 0.
+pub fn Controls.take_peak(c: Controls) -> f32 {
+    c.shared.with { e => std.f32.from_bits(e.peak.swap(0, .Relaxed)) }
+}
+
+/// Starts or ends the measurement. It holds from the next cycle on.
+pub fn Controls.measure(c: Controls, on: bool) {
+    c.shared.with { e => e.measuring.store(on, .Relaxed) }
+}
+
+/// Frees both sides and compares what they counted.
+/// The audio thread must have stopped: a `render` that still runs makes this trap.
+pub fn Controls.close(move c: Controls) -> Report {
+    let Controls { shared, handle, rejected, digest: sent_digest } = move c
+    let AudioSide { shared: audio_shared, applied, reordered, digest: applied_digest, loudest, timing, .. } =
+        std.hot.box_into_inner<AudioSide>(handle)
+    let sent = shared.with { e => e.head.value.load(.Relaxed) }
+    Shared.release(move audio_shared)
+    Shared.release(move shared)
+    Report { sent, rejected, applied, reordered, same_content: sent_digest == applied_digest, loudest, stats: timing.stats }
+}
+
+/// Queues `gain` and answers its sequence number, counted from 1, or 0 when the queue is full.
+/// Only the interface may call it.
+priv fn Exchange.push(e: Exchange, gain: f32) -> u64 {
+    let head = e.head.value.load(.Relaxed)
+    if head - e.tail.value.load(.Acquire) > e.mask { return 0 }
+    let at = (head & e.mask) * WORDS
+    e.slots[at].store(head + 1, .Relaxed)
+    e.slots[at + 1].store(gain.to_bits().to_u64(), .Relaxed)
+    e.head.value.store(head + 1, .Release)
+    head + 1
+}
+
+/// Takes the commands that are queued now. Later ones wait for the next block, so the loop is
+/// never longer than the queue.
+priv fn AudioSide.apply_commands(mut a: AudioSide) {
+    let (applied, reordered, sum, gain) = a.shared.with { e =>
+        let tail = e.tail.value.load(.Relaxed)
+        let head = e.head.value.load(.Acquire)
+        let applied = a.applied
+        let reordered = a.reordered
+        let sum = a.digest
+        let gain = a.gain
+        for count in tail..head {
+            let at = (count & e.mask) * WORDS
+            let sequence = e.slots[at].load(.Relaxed)
+            let value = e.slots[at + 1].load(.Relaxed)
+            applied = applied + 1
+            if sequence != applied { reordered = reordered + 1 }
+            sum = digest(sum, sequence, value)
+            gain = std.f32.from_bits(value.to_u32())
+        }
+        e.tail.value.store(head, .Release)
+        (applied, reordered, sum, gain)
+    }
+    a.applied = applied
+    a.reordered = reordered
+    a.digest = sum
+    a.gain = gain
+}
+
+/// Fills `out` with a square wave at the current gain and answers its highest absolute sample.
+priv fn AudioSide.fill(mut a: AudioSide, mut out: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    for frame in 0..out.len() / 2 {
+        let sample = if a.phase & 32 == 0 { a.gain } else { -a.gain }
+        a.phase = (a.phase + 1) & 63
+        out[frame * 2] = sample
+        out[frame * 2 + 1] = sample
+    }
+    // Measured from the buffer, so the meter shows what the parameter did to the sound.
+    for sample in out { if sample.abs() > peak { peak = sample.abs() } }
+    peak
+}
+
+/// Publishes the level of a block. It never waits, whatever the interface does.
+priv fn publish(e: Exchange, meter: Meter) {
+    e.meter.value.store(meter.to_word(), .Relaxed)
+    let held = e.peak.load(.Relaxed)
+    if meter.peak > std.f32.from_bits(held) {
+        let (_, raised) = e.peak.compare_exchange(held, meter.peak.to_bits(), .Relaxed, .Relaxed)
+        // Only `take_peak` can have come between, and it leaves 0, so there is nothing to keep.
+        if !raised { e.peak.store(meter.peak.to_bits(), .Relaxed) }
+    }
+}
+
+/// Mixes one command into a running value that depends on the order of the commands.
+@overflow(wrap)
+priv fn digest(sum: u64, sequence: u64, value: u64) -> u64 {
+    ((sum ^ sequence) * 0x100000001b3 ^ value) * 0x100000001b3
+}
+
+/// The gain that the test signal has after command number `sequence`: 0 before the first one, then
+/// 0.01 to 1.0 in turn. A meter that shows another pair is torn.
+pub fn gain_for(sequence: u64) -> f32 {
+    if sequence == 0 { 0.0 } else { ((sequence - 1) % 100 + 1).to_f32() / 100.0 }
+}
+
+/// `render` filled the block.
+pub const RENDERED: i32 = 0
+/// The handle is stale or in use on another thread. The block is silent, and no command was taken.
+pub const REFUSED: i32 = 1
+/// The block is filled, but Blood took memory from its heap on the way. Memory that Blood takes from
+/// an arena or directly from the system does not show here: allocations.c counts that.
+pub const ALLOCATED: i32 = 2
+
+/// Renders one block on the real-time thread: applies the queued commands, fills `out`, publishes
+/// the meter, then mutes `out`. `out` is interleaved stereo. It neither waits nor allocates.
+/// Answers `RENDERED`, `REFUSED` or `ALLOCATED`. Any thread may call it, one at a time.
+@export("audio_exchange_render")
+pub fn render(handle: u64, mut out: [f32]) -> i32 {
+    let allocations = std.perf.heap_allocs()
+    let taken = std.hot.try_box_take<AudioSide>(handle)
+    let .Some(audio) = move taken else {
+        out.fill(0.0)
+        return REFUSED
+    }
+    audio.apply_commands()
+    let peak = audio.fill(mut out)
+    audio.loudest = std.num.max(audio.loudest, peak)
+    audio.shared.with { e => publish(e, Meter { sequence: audio.applied.to_u32(), peak }) }
+    std.hot.box_put(handle, move audio)
+    out.fill(0.0)
+    if std.perf.heap_allocs() != allocations {
+        ALLOCATED
+    } else {
+        RENDERED
+    }
+}
+
+/// Notes the start of a cycle for `Report.stats`, see `Cycle`. Called before `render` on the same
+/// thread. Does nothing with a stale handle.
+@export("audio_exchange_began")
+pub fn began(handle: u64, clock: u32, rate: u32, position: u64, duration: u64, xrun: u64, now_ns: u64) {
+    let taken = std.hot.try_box_take<AudioSide>(handle)
+    let .Some(audio) = move taken else { return }
+    let measuring = audio.shared.with { e => e.measuring.load(.Relaxed) }
+    audio.timing.began(Cycle { clock, rate, position, duration, xrun, now_ns }, measuring)
+    std.hot.box_put(handle, move audio)
+}
+
+/// Notes the end of the cycle that began last, see `Timing.ended`. Does nothing with a stale handle.
+@export("audio_exchange_ended")
+pub fn ended(handle: u64, position: u64, now_ns: u64, allocated: bool) {
+    let taken = std.hot.try_box_take<AudioSide>(handle)
+    let .Some(audio) = move taken else { return }
+    audio.timing.ended(position, now_ns, allocated)
+    std.hot.box_put(handle, move audio)
+}
