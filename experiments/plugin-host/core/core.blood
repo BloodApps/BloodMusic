@@ -1,0 +1,175 @@
+namespace plugin_host.core
+
+/// What the command line asks for.
+pub struct Options {
+    /// Folder of the VST3 bundle, the one whose name ends in `.vst3`.
+    bundle: str
+    /// How long the note is held, in seconds of audio, from 1 to 3600.
+    seconds: u32
+    /// Plays the plugin at low volume. Without it, only silence reaches PipeWire.
+    audible: bool
+}
+
+/// Reads `<bundle> [--seconds N] [--audible]`, with the arguments in any order.
+///
+/// Returns `.None` without a bundle, with two bundles, with an unknown option or with a number of
+/// seconds outside 1 to 3600.
+pub fn Options.parse(args: [str]) -> Option<Options> {
+    let options = Options { bundle: "", seconds: 30u32, audible: false }
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--audible" {
+            options.audible = true
+        } else if args[i] == "--seconds" && i + 1 < args.len() {
+            i += 1
+            options.seconds = std.num.parse_u32(args[i]) ?? 0u32
+        } else if options.bundle.is_empty() && !args[i].starts_with("--") {
+            options.bundle = args[i].clone()
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    if options.bundle.is_empty() || options.seconds == 0 || options.seconds > 3600 {
+        return .None
+    }
+    .Some(options)
+}
+
+/// The factor for the output: 0, so silent, unless `--audible` asks for a low level of 0.1.
+pub fn Options.gain(o: Options) -> f32 {
+    if o.audible { 0.1 } else { 0.0 }
+}
+
+/// The shared library inside a VST3 bundle on x86-64 Linux: `Contents/x86_64-linux/<name>.so`.
+pub fn module_path(bundle: str) -> str {
+    let end = bundle.len()
+    while end > 0 && bundle[end - 1..end] == "/" {
+        end -= 1
+    }
+    let dir: str = bundle[0u64..end].clone()
+    let parts = dir.split("/")
+    let name = parts[parts.len() - 1].replace(".vst3", "")
+    "$dir/Contents/x86_64-linux/$name.so"
+}
+
+/// Writes one block of plugin output to the interleaved stereo buffer `out` and returns the sample
+/// peak of the plugin output, taken before `gain`.
+///
+/// `out` holds `2 * left.len()` samples, left first. Each sample is limited to -1 to 1 and then
+/// multiplied by `gain`, so with `gain` 0 `out` is silent. A sample that is not a finite number is
+/// written as 0 and makes the peak infinite. Allocates nothing, so the audio thread may call it.
+pub fn block(left: [f32], right: [f32], mut out: [f32], gain: f32) -> f32
+    requires right.len() == left.len() && out.len() == 2 * left.len()
+{
+    let peak = 0.0f32
+    for i in 0..left.len() {
+        let l = left[i]
+        let r = right[i]
+        if std.f32.is_finite(l) && std.f32.is_finite(r) {
+            peak = std.f32.max(peak, std.f32.max(std.f32.max(l, -l), std.f32.max(r, -r)))
+            out[2 * i] = std.f32.clamp(l, -1.0, 1.0) * gain
+            out[2 * i + 1] = std.f32.clamp(r, -1.0, 1.0) * gain
+        } else {
+            peak = std.f32.INFINITY
+            out[2 * i] = 0.0
+            out[2 * i + 1] = 0.0
+        }
+    }
+    peak
+}
+
+/// What one run measured. The C layer fills it, so the order of the fields is fixed.
+///
+/// A dropout is counted in `late`, `gaps`, `graph_xruns` or `no_buffer`, and one event can show up
+/// in several of them. They count from note on until the stream stops, and `start_dropouts` has the
+/// sum of the time before.
+@repr(C)
+pub struct Report {
+    /// Sample rate of the PipeWire graph in Hz.
+    pub rate: u32
+    /// Smallest graph quantum seen, in frames.
+    pub quantum_min: u32
+    /// Largest graph quantum seen, in frames.
+    pub quantum_max: u32
+    /// Linux scheduling policy of the audio thread: 1 and 2 are real-time, 0 is not.
+    pub sched_policy: i32
+    /// Real-time priority of the audio thread, 0 when its policy is not real-time.
+    pub sched_priority: i32
+    /// Sample peak of the plugin output before the note.
+    pub peak_before: f32
+    /// Sample peak while the note is held.
+    pub peak_held: f32
+    /// Sample peak after note off.
+    pub peak_released: f32
+    /// Blocks processed, from the start of the stream to its end.
+    pub cycles: u64
+    /// Frames processed while the note was held.
+    pub frames_held: u64
+    /// Callbacks that ended after the next cycle of the graph was due.
+    pub late: u64
+    /// Cycles whose position did not follow on the one before.
+    pub gaps: u64
+    /// Changes of the xrun time of the graph, caused by any program or by the sound device.
+    pub graph_xruns: u64
+    /// Callbacks without a buffer to write to.
+    pub no_buffer: u64
+    pub start_dropouts: u64
+    /// Longest call of the plugin's `process`, in nanoseconds.
+    pub max_plugin_ns: u64
+    /// Sum of all calls of `process`, in nanoseconds.
+    pub total_plugin_ns: u64
+    /// Longest whole callback, in nanoseconds.
+    pub max_callback_ns: u64
+}
+
+/// A report with every value at zero, for the C layer to fill.
+pub fn Report.empty() -> Report {
+    Report {
+        rate: 0, quantum_min: 0, quantum_max: 0, sched_policy: 0, sched_priority: 0,
+        peak_before: 0.0, peak_held: 0.0, peak_released: 0.0, cycles: 0, frames_held: 0,
+        late: 0, gaps: 0, graph_xruns: 0, no_buffer: 0, start_dropouts: 0,
+        max_plugin_ns: 0, total_plugin_ns: 0, max_callback_ns: 0,
+    }
+}
+
+/// The report as lines of text, with times in microseconds.
+pub fn Report.summary(r: Report) -> str {
+    let average = if r.cycles > 0 { r.total_plugin_ns / r.cycles / 1000 } else { 0u64 }
+    let max_plugin = r.max_plugin_ns / 1000
+    let max_callback = r.max_callback_ns / 1000
+    let s = "rate=${r.rate} quantum=${r.quantum_min}..${r.quantum_max} cycles=${r.cycles} frames_held=${r.frames_held}\n"
+    s.push("peak before=${r.peak_before} held=${r.peak_held} released=${r.peak_released}\n")
+    s.push("dropouts: late=${r.late} gaps=${r.gaps} graph_xruns=${r.graph_xruns} no_buffer=${r.no_buffer} before_note=${r.start_dropouts}\n")
+    s.push("time_us: plugin_avg=$average plugin_max=$max_plugin callback_max=$max_callback\n")
+    s.push("audio thread: policy=${r.sched_policy} priority=${r.sched_priority}\n")
+    s
+}
+
+/// What keeps a run from passing, one line each. An empty list means that it passed.
+///
+/// A run passes when the graph ran at `rate` Hz with `frames` per cycle, the held note gave a finite
+/// peak above zero for at least `seconds` seconds of audio, and no dropout was counted from note on.
+pub fn Report.problems(r: Report, rate: u32, frames: u32, seconds: u32) -> Vec<str> {
+    let found: Vec<str> = []
+    if r.cycles == 0 {
+        found.push("the stream never ran")
+        return found
+    }
+    if r.rate != rate || r.quantum_min != frames || r.quantum_max != frames {
+        found.push("the graph did not stay at $frames frames and $rate Hz")
+    }
+    if !(r.peak_held > 0.0) {
+        found.push("no signal while the note was held")
+    }
+    if std.f32.is_infinite(std.f32.max(r.peak_before, std.f32.max(r.peak_held, r.peak_released))) {
+        found.push("the plugin wrote a sample that is not a number")
+    }
+    if r.frames_held < rate.to_u64() * seconds.to_u64() {
+        found.push("the note was held for less than $seconds seconds")
+    }
+    if r.late + r.gaps + r.graph_xruns + r.no_buffer > 0 {
+        found.push("there were dropouts")
+    }
+    found
+}
