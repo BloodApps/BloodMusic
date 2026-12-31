@@ -160,3 +160,42 @@ test "ten million commands cross two threads in order" {
     assert report.applied == total
     assert report.is_intact()
 }
+
+@timeout(ms: 60000)
+test "no peak is lost when the interface takes it at the same moment" {
+    let rounds: u64 = 1_000_000
+    let controls = Controls.open(2)?
+    let exchange = controls.shared.share()
+    let lost: u64 = 0
+    provide { std.tasks.PoolTasks } {
+        // Rounds that the audio side has published, and rounds that the interface has checked.
+        let published: Atomic<u64> = Atomic.new(0)
+        let checked: Atomic<u64> = Atomic.new(0)
+        scope {
+            let audio = fork {
+                let mine = exchange.share()
+                for round in 1..=rounds {
+                    // The second peak replaces the first, unless the interface takes that in between.
+                    mine.with { e =>
+                        publish(e, Meter { sequence: 0, peak: 1.0 })
+                        publish(e, Meter { sequence: 0, peak: (round % 1000 + 2).to_f32() })
+                    }
+                    published.store(round, .Release)
+                    while checked.load(.Acquire) != round {}
+                }
+                Shared.release(move mine)
+            }
+            for round in 1..=rounds {
+                let highest: f32 = 0.0
+                while published.load(.Acquire) != round { highest = std.num.max(highest, controls.take_peak()) }
+                highest = std.num.max(highest, controls.take_peak())
+                if highest != (round % 1000 + 2).to_f32() { lost = lost + 1 }
+                checked.store(round, .Release)
+            }
+            std.tasks.Task.join_ok(move audio)
+        }
+    }
+    Shared.release(move exchange)
+    let _ = controls.close()
+    assert lost == 0
+}
