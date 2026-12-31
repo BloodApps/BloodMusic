@@ -1,0 +1,10 @@
+# Contributing
+
+The [guidelines of BloodApps](https://github.com/BloodApps/BloodApps.github.io/blob/main/GUIDELINES.md) hold here.
+
+- Everything in this repository is in English.
+- Code is written in [Blood](https://blood-lang.org/). Themes and shared components come from [BloodTheme](https://github.com/BloodApps/BloodTheme).
+- The interface speaks at least English and German.
+- Once per clone, run `sh .githooks/install.sh`. The hooks check the commit format and look for private data before every push.
+- Commits and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Keep pull requests small. They are merged with squash.
+- Never put project files, samples, lists of installed plugins or presets of a real user into the repository, an issue or a pull request. Tests use invented data.
