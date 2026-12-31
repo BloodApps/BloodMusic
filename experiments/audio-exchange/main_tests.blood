@@ -1,0 +1,44 @@
+namespace audio_exchange
+
+priv fn good_run() -> Outcome {
+    Outcome {
+        frames: 128
+        stats: Stats { calls: 1000, quantum_min: 128, quantum_max: 128, policy: 1, priority: 88 }
+        report: Report { sent: 200, rejected: 3, applied: 200, reordered: 0, same_content: true }
+        meter: Meter { sequence: 200, peak: gain_for(200) }
+        peak: 1.0
+        torn: 0
+    }
+}
+
+test "a clean run has no problems, and refused commands are none" {
+    assert good_run().problems().is_empty()
+}
+
+test "every kind of failure is a problem" {
+    let runs: Vec<Outcome> = [
+        Outcome { stats: Stats { calls: 0 }, ..good_run() },
+        Outcome { stats: Stats { xruns: 1, ..good_run().stats }, ..good_run() },
+        Outcome { stats: Stats { skipped: 1, ..good_run().stats }, ..good_run() },
+        Outcome { stats: Stats { refused: 1, ..good_run().stats }, ..good_run() },
+        Outcome { stats: Stats { allocated: 1, ..good_run().stats }, ..good_run() },
+        Outcome { stats: Stats { quantum_max: 256, ..good_run().stats }, ..good_run() },
+        Outcome { report: Report { applied: 199, ..good_run().report }, ..good_run() },
+        Outcome { report: Report { reordered: 1, ..good_run().report }, ..good_run() },
+        Outcome { report: Report { same_content: false, ..good_run().report }, ..good_run() },
+        Outcome { torn: 1, ..good_run() },
+        Outcome { meter: Meter { sequence: 199, peak: gain_for(199) }, ..good_run() },
+        Outcome { meter: Meter { sequence: 200, peak: 0.0 }, ..good_run() },
+        Outcome { peak: 0.5, ..good_run() },
+    ]
+    for run in runs { assert run.problems().len() == 1 }
+}
+
+test "the arguments default to 128 frames and 60 seconds" {
+    assert parse_args([]) == .Some((128, 60))
+    assert parse_args(["256"]) == .Some((256, 60))
+    assert parse_args(["64", "5"]) == .Some((64, 5))
+    assert parse_args(["0"]) == .None
+    assert parse_args(["64", "x"]) == .None
+    assert parse_args(["64", "5", "1"]) == .None
+}
