@@ -90,9 +90,9 @@ MIDI is planned without a keyboard at hand: it is tested with virtual MIDI ports
 
 A small host in Blood with a C layer ([experiments/plugin-host](../experiments/plugin-host/README.md)) loaded the free synthesizer Surge XT 1.3.4 (Windows VST3) through the bridge and held one note for 30 seconds on a PipeWire output.
 
-- **Result:** the plugin produced the note inside the PipeWire callback (peak above zero, measured before the output was muted; PipeWire itself received silence). Three runs at 256 samples and 48 kHz had no dropouts.
+- **Result:** the plugin produced the note inside the PipeWire callback (peak above zero). Three silent runs at 256 samples and 48 kHz had no dropouts, and in an audible run the maintainer heard the note.
 - **Versions:** yabridge `7529c2d6` (development branch), Wine 11.23, PipeWire 1.6.12, Blood 0.0.26, on CachyOS with KDE Plasma on Wayland.
-- **Real desktop session:** the runs were made in one, but silent. Still open: a signal that is not silent on the PipeWire output, listening to the note, the plugin's editor window and the mouse in it.
+- **Real desktop session:** done. Still open: the plugin's editor window and the mouse in it.
 - **Not tested:** 64 and 128 samples, long runs, a loaded system, parameters, saving state, more than one plugin.
 - **Note:** asking PipeWire for 256 samples changed the buffer size for all programs while the host ran.
 

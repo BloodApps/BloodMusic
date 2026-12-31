@@ -37,7 +37,8 @@ The instrument is a bridged Windows plugin, set up as [BRIDGE.md](BRIDGE.md) des
 
 The note is held for 30 seconds (`--seconds N` changes that). **The run is silent:** the output is
 written as zeros, and the peak is measured from the plugin's output before that. `--audible` plays at
-a low level (the output is limited to 0.1 of full scale); it has not been tried.
+a low level (the output is limited to 0.1 of full scale). The maintainer ran it for 3 seconds on 2026-12-31 and
+heard the note.
 
 Exit status 0 means that the run passed, 1 that it did not and 2 that it could not start.
 
@@ -118,5 +119,5 @@ A test in `core/` checks that the Blood block function allocates nothing.
 - No `IMessage` objects for plugins: one whose component and controller talk through the host would
   miss them. Surge XT behind yabridge did not need them.
 - A host that is killed leaves yabridge's socket folder in `$XDG_RUNTIME_DIR`.
-- Not tested: 64 and 128 frames, runs longer than 30 seconds, a loaded system, `--audible`, other
+- Not tested: 64 and 128 frames, runs longer than 30 seconds, a loaded system, other
   distributions, desktops or sound devices, X11.
