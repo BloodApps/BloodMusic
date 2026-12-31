@@ -1,0 +1,5 @@
+namespace app
+
+test "the banner names the app" {
+    assert banner() == "BloodMusic\n"
+}
