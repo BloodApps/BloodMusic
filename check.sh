@@ -21,6 +21,8 @@ if [ "$(uname -s)" = Linux ]; then
 else
   echo "Skipping the tests and the build of experiments/audio-exchange: Linux only" >&2
   blood test app
+  # The part of the plugin host without C code.
+  blood test experiments/plugin-host/core
 fi
 # Only a build links the program.
 blood build app.main -o build/bloodmusic
