@@ -1,0 +1,20 @@
+// Throwaway test: a host that plays one note of a VST3 instrument on PipeWire, see README.md.
+// It has no tests on purpose: `blood test` compiles the C code of a package that has some.
+Package {
+    name: "plugin_host"
+    version: "0.1.0"
+    entry: "plugin_host.main"
+    // `.Env` reads the command line, `.Stdio` prints. `caps` does not limit the C code.
+    caps: [.Env, .Stdio]
+    deps: [Dep { name: "plugin_host.core" }]
+    ffi: Ffi {
+        symbols: ["ph_*"]
+        linux: Link {
+            c_sources: ["vst3.c", "stream.c"]
+            // build.sh puts the VST3 header there.
+            include_dirs: ["build/vst3api"]
+            c_flags: ["-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2", "-D_REENTRANT"]
+            libs: ["pipewire-0.3"]
+        }
+    }
+}

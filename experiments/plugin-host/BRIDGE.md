@@ -99,8 +99,8 @@ without a display; the host runs had one.
   The measurements of the host are in [README.md](README.md).
 - **No factory content.** The "plugins only" archive holds no factory patches or
   wavetables.
-- **Not tested:** parameters, saving state, the editor window and audible sound.
-  The load check processes no audio; the [host](README.md) does.
+- **Not tested:** parameters, saving state and the editor window. The load check
+  processes no audio; the [host](README.md) does, and its note was heard.
 - `env.sh` holds absolute paths: after moving `$WORK`, run the script again.
 - Only the 64-bit VST3 version is bridged.
 - The message that `winemenubuilder.exe` could not run (126) is expected, as it

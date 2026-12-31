@@ -1,0 +1,6 @@
+// The logic of the plugin host without C code, so that `blood test` needs no PipeWire headers.
+Package {
+    name: "plugin_host.core"
+    version: "0.1.0"
+    caps: []
+}
