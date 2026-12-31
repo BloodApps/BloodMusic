@@ -77,11 +77,24 @@ The first version is done when one can make a whole song in it (beat, layered sa
 | Risk | How we handle it |
 |---|---|
 | The plugin bridge is an unreleased state and may have problems with the mouse on a real desktop | Pin the state and test on a real desktop; fallback: an older Wine for plugins only |
+| A Wine prefix does not seal plugins off: the drive that shows the whole file system has to stay, and Wine is no sandbox | Open: put the plugin process in a sandbox of its own before BloodMusic claims any seal |
+| A plugin that hangs also hangs the program that calls it | Plugins run in their own process, with a time limit on every call |
+| `libjack` may not be the one of PipeWire (the test PC has jack2 and no JACK server) | Open: use PipeWire's own API, as the plugin test did, or require PipeWire's JACK library |
 | Blood is young and new versions can break code | Pin the version, update on purpose |
 | Plugin windows are hard to embed under Wayland | A window of their own, checked in a test |
 | Large scope | Stages that are useful on their own |
 
 MIDI is planned without a keyboard at hand: it is tested with virtual MIDI ports first, and the computer keyboard plays notes.
+
+### Windows instrument plugin test (2026-12-31)
+
+A small host in Blood with a C layer ([experiments/plugin-host](../experiments/plugin-host/README.md)) loaded the free synthesizer Surge XT 1.3.4 (Windows VST3) through the bridge and held one note for 30 seconds on a PipeWire output.
+
+- **Result:** the plugin produced the note inside the PipeWire callback (peak above zero). Three silent runs at 256 samples and 48 kHz had no dropouts, and in an audible run the maintainer heard the note.
+- **Versions:** yabridge `7529c2d6` (development branch), Wine 11.23, PipeWire 1.6.12, Blood 0.0.26, on CachyOS with KDE Plasma on Wayland.
+- **Real desktop session:** done. Still open: the plugin's editor window and the mouse in it.
+- **Not tested:** 64 and 128 samples, long runs, a loaded system, parameters, saving state, more than one plugin.
+- **Note:** asking PipeWire for 256 samples changed the buffer size for all programs while the host ran.
 
 ## Screens
 

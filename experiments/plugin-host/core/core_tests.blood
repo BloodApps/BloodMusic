@@ -1,0 +1,105 @@
+namespace plugin_host.core
+
+fn refused(args: [str]) -> bool {
+    Options.parse(args).is_none()
+}
+
+fn parsed(args: [str]) -> Options {
+    Options.parse(args) ?? Options { bundle: "", seconds: 0u32, audible: false }
+}
+
+fn passing() -> Report {
+    Report { rate: 48000, quantum_min: 256, quantum_max: 256, cycles: 5625, frames_held: 1440000, peak_held: 0.5, ..Report.empty() }
+}
+
+test "options take a bundle and defaults" {
+    let o = parsed(["Synth.vst3"])
+    assert o.bundle == "Synth.vst3"
+    assert o.seconds == 30u32
+    assert !o.audible
+    assert o.gain() == 0.0
+}
+
+test "options take seconds and audible in any order" {
+    let o = parsed(["--audible", "Synth.vst3", "--seconds", "2"])
+    assert o.gain() == 0.1
+    assert o.seconds == 2u32
+}
+
+test "bad options are refused" {
+    assert refused([""])
+    assert refused(["--audible"])
+    assert refused(["a.vst3", "b.vst3"])
+    assert refused(["a.vst3", "--loud"])
+    assert refused(["a.vst3", "--seconds"])
+    assert refused(["a.vst3", "--seconds", "0"])
+    assert refused(["a.vst3", "--seconds", "3601"])
+}
+
+test "the module is named after the bundle" {
+    assert module_path("x/My Synth.vst3") == "x/My Synth.vst3/Contents/x86_64-linux/My Synth.so"
+    assert module_path("x/My Synth.vst3/") == "x/My Synth.vst3/Contents/x86_64-linux/My Synth.so"
+}
+
+test "with gain 0 the output is silent and the peak is measured before the gain" {
+    let left = [0.25f32, -0.75]
+    let right = [0.5f32, 2.0]
+    let out = Vec.filled<f32>(4, 9.0)
+    let peak = block(left, right, mut out.items.slice_mut(0, 4), 0.0)
+    assert peak == 2.0
+    for i in 0..4 {
+        assert out[i] == 0.0
+    }
+}
+
+test "with a low gain the output is interleaved and limited" {
+    let left = [0.5f32, -3.0]
+    let right = [3.0f32, 0.0]
+    let out = Vec.filled<f32>(4, 9.0)
+    block(left, right, mut out.items.slice_mut(0, 4), 0.5)
+    assert out[0] == 0.25
+    assert out[1] == 0.5
+    assert out[2] == -0.5
+    assert out[3] == 0.0
+}
+
+test "a sample that is not a number is silenced and reported" {
+    let left = [std.f32.NAN]
+    let right = [0.5f32]
+    let out = Vec.filled<f32>(2, 9.0)
+    let peak = block(left, right, mut out.items.slice_mut(0, 2), 0.5)
+    assert std.f32.is_infinite(peak)
+    assert out[0] == 0.0 && out[1] == 0.0
+}
+
+@budget(max_heap_allocs: 0)
+fn quiet(left: [f32], right: [f32], mut out: [f32]) -> f32 {
+    block(left, right, mut out, 0.5)
+}
+
+test "a block allocates nothing" {
+    let left = Vec.filled<f32>(256, 0.5)
+    let right = Vec.filled<f32>(256, 0.5)
+    let out = Vec.filled<f32>(512, 0.0)
+    assert quiet(left.view_of(), right.view_of(), mut out.items.slice_mut(0, 512)) == 0.5
+}
+
+test "a clean run passes" {
+    assert passing().problems(48000, 256, 30).is_empty()
+}
+
+test "silence, dropouts, another quantum and a short note fail" {
+    assert Report { peak_held: 0.0, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { late: 1, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { gaps: 1, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { graph_xruns: 1, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { no_buffer: 1, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { quantum_max: 1024, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { frames_held: 48000, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report { peak_released: std.f32.INFINITY, ..passing() }.problems(48000, 256, 30).len() == 1
+    assert Report.empty().problems(48000, 256, 30).len() == 1
+}
+
+test "dropouts before the note do not fail a run" {
+    assert Report { start_dropouts: 2, ..passing() }.problems(48000, 256, 30).is_empty()
+}

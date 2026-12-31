@@ -1,0 +1,101 @@
+namespace plugin_host
+
+/// The C layer: one VST3 plugin (vst3.c) and one PipeWire stream (stream.c).
+///
+/// All functions belong to the main thread, in this order: `load`, `start`, `run`, `stop`, `unload`.
+pub extern service Native {
+    /// Loads the module of a VST3 bundle and gets its first instrument ready to process stereo
+    /// blocks at `rate` Hz. Returns 0, or 1 after printing what failed. Call `unload` in both cases.
+    fn load(module: std.ffi.CStr, rate: u32) -> i32 = "ph_load"
+    /// Connects a stereo output stream to PipeWire and asks for blocks of `frames` frames. From
+    /// then on the real-time thread runs the plugin and `on_block`, with `gain` from 0 to 1.
+    /// Returns 0, or 1 after printing what failed.
+    fn start(rate: u32, frames: u32, gain: f32) -> i32 = "ph_start"
+    /// Handles the events of the stream and blocks for `milliseconds`. Returns early when the
+    /// stream has failed.
+    fn run(milliseconds: u32) = "ph_run"
+    /// Starts a note with the next block. `pitch` is a MIDI note number, `velocity` is 0 to 1.
+    fn note_on(pitch: u8, velocity: f32) = "ph_note_on"
+    /// Ends the note of `note_on` with the next block.
+    fn note_off() = "ph_note_off"
+    /// Frames processed so far while the note was held.
+    fn held_frames() -> u64 = "ph_held_frames"
+    /// Removes the stream and writes what it measured to `report`. Also safe after a failed `start`.
+    fn stop(mut report: plugin_host.core.Report) = "ph_stop"
+    /// Shuts the plugin down and closes its module. Stop the stream first.
+    fn unload() = "ph_unload"
+}
+
+/// The part of the audio callback that is written in Blood: `plugin_host.core.block`.
+///
+/// The C layer calls it from the PipeWire real-time thread for every block.
+@export("ph_block")
+pub fn on_block(left: [f32], right: [f32], mut out: [f32], gain: f32) -> f32 {
+    plugin_host.core.block(left, right, mut out, gain)
+}
+
+/// Plays one note of the instrument in a VST3 bundle and reports peak level and dropouts at
+/// 256 frames and 48 kHz.
+///
+/// Usage: `plugin-host <bundle.vst3> [--seconds N] [--audible]`. Exit status 0 means that the run
+/// passed, 1 that it did not and 2 that it could not start.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let .Some(options) = plugin_host.core.Options.parse(args.view_of()) else {
+        std.sys.Stdio.eprintln("usage: plugin-host <bundle.vst3> [--seconds N] [--audible]")
+        return 2
+    }
+    provide { Native } {
+        play(options)?
+    }
+}
+
+priv fn play(options: plugin_host.core.Options) -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    let rate = 48000u32
+    let frames = 256u32
+    defer Native.unload()
+    if load(plugin_host.core.module_path(options.bundle), rate) != 0 {
+        return 2
+    }
+    let report = plugin_host.core.Report.empty()
+    if Native.start(rate, frames, options.gain()) != 0 {
+        // The stream has to be gone before `unload` runs.
+        Native.stop(mut report)
+        return 2
+    }
+
+    Native.run(1000)
+    Native.note_on(60, 0.8)
+    // The note is held for this much audio. The limit ends the wait if the stream stands still.
+    let wanted = rate.to_u64() * options.seconds.to_u64()
+    let waits = 0u32
+    while Native.held_frames() < wanted && waits < 10 * options.seconds + 100 {
+        Native.run(100)
+        waits += 1
+    }
+    Native.note_off()
+    Native.run(2000)
+    Native.stop(mut report)
+
+    std.sys.Stdio.write_out(report.summary())?
+    let problems = report.problems(rate, frames, options.seconds)
+    for problem in problems {
+        std.sys.Stdio.write_out("FAIL: $problem\n")?
+    }
+    if problems.is_empty() {
+        std.sys.Stdio.write_out("PASS\n")?
+        0
+    } else {
+        1
+    }
+}
+
+priv fn load(module: str, rate: u32) -> i32 needs { Native, std.sys.Stdio } {
+    provide { std.mem.Arena } {
+        let .Ok(path) = try std.ffi.CStr.from_str(module) else {
+            std.sys.Stdio.eprintln("the path has a zero byte")
+            return 1
+        }
+        Native.load(path, rate)
+    }
+}
