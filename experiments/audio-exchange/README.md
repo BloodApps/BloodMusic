@@ -67,4 +67,10 @@ All shared state is in Blood, in `exchange.blood`. `pipewire.c` only wraps the P
 
 The sanitizers (`blood test --asan`, `--tsan`) do not work here, because allocations.c replaces `malloc`.
 
+## Known limits
+
+- A driver that pauses and then goes on with the same clock position only shows as `late`, which does not fail the run. Read that number too.
+- The tests do not reach the C code that connects PipeWire to Blood, so only a run with PipeWire covers it.
+- A block that could not be filled during the warm-up second fails the run as well.
+
 x86-64 hides some missing orderings. The test with two threads has to run on ARM as well before the design is trusted there.
