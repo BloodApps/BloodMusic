@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
@@ -29,6 +30,8 @@ static struct {
 static uint64_t unfilled;
 
 static pthread_t audio_thread;
+// The same thread as the kernel knows it.
+static pid_t audio_tid;
 static atomic_bool audio_thread_known;
 
 // Only the thread of `loop`, or a caller that holds its lock, uses these.
@@ -84,6 +87,7 @@ static void on_process(void *data)
 	cycle.allocated = false;
 	if (!atomic_load_explicit(&audio_thread_known, memory_order_relaxed)) {
 		audio_thread = pthread_self();
+		audio_tid = gettid();
 		atomic_store_explicit(&audio_thread_known, true, memory_order_release);
 	}
 	if (position != NULL) {
@@ -174,8 +178,11 @@ int32_t audio_exchange_policy(int32_t *priority)
 	int policy;
 	*priority = 0;
 	if (!atomic_load_explicit(&audio_thread_known, memory_order_acquire)) return -1;
-	// Asked from here, because the question can lock and enter the kernel: not for a real-time thread.
-	if (pthread_getschedparam(audio_thread, &policy, &param) != 0) return -1;
+	// Asked from here, because the question enters the kernel: not for a real-time thread.
+	// The kernel is asked, not pthread_getschedparam: RTKit raises the thread from outside this
+	// process, and glibc would still answer with the policy it remembers.
+	policy = sched_getscheduler(audio_tid);
+	if (policy < 0 || sched_getparam(audio_tid, &param) != 0) return -1;
 	*priority = param.sched_priority;
 	return policy & ~SCHED_RESET_ON_FORK;
 }
