@@ -15,6 +15,7 @@ done < <(find . -path ./build -prune -o -name package.blood -print)
 blood check
 blood lint
 blood test
-# Only a build links the program.
+# Only a build links the programs.
 blood build app.main -o build/bloodmusic
+blood build audio_exchange.main -o build/audio-exchange
 echo "All checks passed"
