@@ -1,79 +1,96 @@
 namespace audio_exchange
 
-/// What the C layer counted on the real-time thread. The first 100 cycles are left out, except in
-/// `refused` and `allocated`. Must match `struct stats` in pipewire.c.
-@repr(C)
-pub struct Stats {
-    /// Audio callbacks.
-    calls: u64 = 0
-    /// Cycles in which the driver reported an xrun of its own. Dropouts of this program alone show up
-    /// only in `skipped`.
-    xruns: u64 = 0
-    /// Cycles that ran without this program, from gaps in the stream position.
-    skipped: u64 = 0
-    /// Callbacks that started more than 1.5 cycles after the one before.
-    late: u64 = 0
-    /// Blocks for which `render` answered `REFUSED`.
-    refused: u64 = 0
-    /// Blocks for which `render` answered `ALLOCATED`.
-    allocated: u64 = 0
-    /// The longest callback.
-    work_max_ns: u64 = 0
-    /// The time of all callbacks together.
-    work_total_ns: u64 = 0
-    /// The smallest cycle, in frames.
-    quantum_min: u32 = 0
-    /// The largest cycle, in frames.
-    quantum_max: u32 = 0
-    /// The scheduling policy of the thread as Linux numbers it.
-    policy: i32 = 0
-    /// The real-time priority, 0 without a real-time policy.
-    priority: i32 = 0
-}
-
-/// A PipeWire playback stream that calls `render` on PipeWire's real-time thread. There is one
-/// stream per process, and only one thread may use the service.
+/// A PipeWire playback stream that calls `began`, `render` and `ended` on PipeWire's real-time
+/// thread. There is one stream per process, and only one thread may use the service.
 pub extern service Pipewire {
     /// Starts the stream with blocks of about `frames` frames. Answers 0 or a negative errno.
     /// Call `stop` afterwards in both cases.
     fn start(handle: u64, frames: u32) -> i32 = "audio_exchange_start"
-    /// Ends the stream, waits for its thread and fills `stats`.
-    fn stop(mut stats: Stats) = "audio_exchange_stop"
+    /// The scheduling policy of the real-time thread as Linux numbers it, and its `priority`.
+    /// Answers -1 before the first callback.
+    fn policy(mut priority: i32) -> i32 = "audio_exchange_policy"
+    /// Copies the name of the driver's clock to `name` and answers its length in bytes.
+    fn clock_name(mut name: [u8]) -> u32 = "audio_exchange_clock_name"
+    /// Ends the stream and waits for its thread. Answers how many callbacks gave no block.
+    fn stop() -> u64 = "audio_exchange_stop"
+}
+
+/// The real-time thread and its driver, as C sees them.
+pub struct Device {
+    /// The scheduling policy as Linux numbers it, -1 when there was no callback.
+    policy: i32
+    /// The real-time priority, 0 without a real-time policy.
+    priority: i32
+    /// The name of the driver's clock. It can name the sound card.
+    clock: str
+    /// Callbacks that gave no block, because PipeWire had no buffer or `render` answered `REFUSED`.
+    unfilled: u64
+}
+
+/// What the interface side saw during a run.
+@derive(Copy)
+pub struct Seen {
+    /// The last level read before the stream stopped.
+    meter: Meter = Meter { sequence: 0, peak: 0.0 }
+    /// The highest level that `Controls.take_peak` gave.
+    peak: f32 = 0.0
+    /// Meters whose level does not belong to their command.
+    torn: u64 = 0
+    /// How long the measurement lasted.
+    measured_ns: u64 = 0
 }
 
 /// Everything known after a run.
 pub struct Outcome {
     /// The buffer size that was asked for.
     frames: u32
-    stats: Stats
     report: Report
-    /// The last level read before the stream stopped.
-    meter: Meter
-    /// The highest level that `Controls.take_peak` gave during the run.
-    peak: f32
-    /// Meters whose level does not belong to their command.
-    torn: u64
+    device: Device
+    seen: Seen
 }
 
-/// What went wrong in a run, one line each. Empty for a clean run. Refused commands are no problem:
-/// the program overfills the queue on purpose.
+/// What went wrong in a run, one line each. Empty for a clean run. Late callbacks and refused
+/// commands are no problem: the program overfills the queue on purpose.
 pub fn Outcome.problems(o: Outcome) -> Vec<str> {
-    let s = o.stats
+    let s = o.report.stats
     if s.calls == 0 { return ["the audio callback never ran"] }
-    let last = o.report.sent
-    let checks: [(bool, str); 10] = [
+    let frames = o.frames.to_u64()
+    let meter = o.seen.meter
+    let checks: [(bool, str); 14] = [
         (s.xruns != 0, "the driver reported xruns")
-        (s.skipped != 0, "cycles were skipped")
-        (s.refused != 0, "the audio thread did not get its state")
-        (s.allocated != 0, "the audio thread allocated memory")
-        (s.quantum_min != o.frames || s.quantum_max != o.frames, "PipeWire used another buffer size")
+        (s.dropouts != 0, "cycles were missed or finished too late")
+        (s.clock_changes != 0, "another driver took over during the run")
+        (s.calls < least_calls(o.seen.measured_ns, s.rate, s.quantum_max), "the audio stood still for a while")
+        (o.device.unfilled != 0, "the callback could not fill a block")
+        (o.device.policy != 1 && o.device.policy != 2, "the audio thread had no real-time scheduling")
+        (s.allocating != 0, "the audio thread allocated or freed memory")
+        (s.quantum_min != frames || s.quantum_max != frames, "PipeWire used another buffer size")
+        (s.rate != RATE, "the driver did not run at 48000 Hz")
         (!o.report.is_intact(), "commands were lost, reordered or changed")
-        (o.torn != 0, "a meter did not belong to its command")
-        (o.meter.sequence != last.to_u32(), "the meter never showed the last command")
-        (o.meter.peak != gain_for(o.meter.sequence.to_u64()), "the last parameter did not reach the sound")
-        (o.peak != 1.0, "the held peak missed the loudest block")
+        (o.seen.torn != 0, "a meter did not belong to its command")
+        (meter.sequence != o.report.sent.to_u32(), "the meter never showed the last command")
+        (meter.peak != gain_for(meter.sequence.to_u64()), "the last parameter did not reach the sound")
+        (o.seen.peak != o.report.loudest, "the held peak missed the loudest block")
     ]
     [text.clone() for (failed, text) in checks if failed]
+}
+
+/// The fewest callbacks that a run of `measured_ns` can have without a break, with `quantum` frames each.
+/// The clock of a sound card may be 0.1 percent slow, and the ends of the measurement cut two cycles.
+priv fn least_calls(measured_ns: u64, rate: u32, quantum: u64) -> u64 {
+    let expected = measured_ns / 1000 * rate.to_u64() / 1_000_000 / std.num.max(quantum, 1)
+    let slack = 2 + expected / 1000
+    std.num.max(expected, slack) - slack
+}
+
+/// The numbers of a run in one line.
+pub fn Outcome.line(o: Outcome) -> str {
+    let s = o.report.stats
+    let r = o.report
+    let policy = match o.device.policy { 0 => "other", 1 => "fifo", 2 => "rr", _ => "unknown" }
+    let average = s.work_total_ns / std.num.max(s.calls, 1)
+    let rejected = r.rejected
+    "clock ${o.device.clock} ${s.rate} Hz, quantum ${s.quantum_min}..${s.quantum_max}, measured ${o.seen.measured_ns / 1_000_000} ms, calls ${s.calls}, xruns ${s.xruns}, dropouts ${s.dropouts}, late ${s.late}, clock changes ${s.clock_changes}, work max ${s.work_max_ns} ns avg $average ns, policy $policy ${o.device.priority}, allocating blocks ${s.allocating}, commands sent ${r.sent} applied ${r.applied} rejected $rejected, meter ${o.seen.meter.peak} from command ${o.seen.meter.sequence}, held peak ${o.seen.peak} of ${r.loudest}"
 }
 
 /// The buffer size in frames and the length of the run in seconds, 128 and 60 by default.
@@ -90,42 +107,57 @@ pub fn parse_args(args: [str]) -> Option<(u32, u64)> {
     .Some((frames.to_u32(), seconds))
 }
 
-/// Commands that the queue holds. A burst in `drive` is twice as large, to fill it.
+/// Commands that the queue holds. A burst in `Interface.play` is twice as large, to fill it.
 priv const CAPACITY: u64 = 64
 
-/// Plays the interface for `seconds`: a command every 2 ms, and now and then more than the queue
-/// holds. Then waits up to a second for the last command to show in the meter.
-/// Answers the last meter, the highest held peak and the number of torn meters.
-priv fn drive(mut controls: Controls, seconds: u64) -> (Meter, f32, u64) needs { std.sys.Clock } {
-    let end = std.sys.Clock.now() + seconds * 1_000_000_000
-    let sent: u64 = 0
-    let step: u64 = 0
-    let peak: f32 = 0.0
-    let torn: u64 = 0
-    while std.sys.Clock.now() < end {
-        step = step + 1
-        for _ in 0..(if step % 100 == 0 { CAPACITY * 2 } else { 1 }) {
-            if controls.set_gain(gain_for(sent + 1)) { sent = sent + 1 }
-        }
-        std.sys.Clock.sleep(std.time.millis(2))
-        let meter = controls.meter()
-        if meter.peak != gain_for(meter.sequence.to_u64()) { torn = torn + 1 }
-        peak = std.num.max(peak, controls.take_peak())
-    }
-    for _ in 0..500 {
-        if controls.meter().sequence == sent.to_u32() { break }
-        std.sys.Clock.sleep(std.time.millis(2))
-    }
-    (controls.meter(), std.num.max(peak, controls.take_peak()), torn)
+/// Plays the interface: sends commands and reads the meters.
+priv linear struct Interface {
+    controls: Controls
+    seen: Seen
+    sent: u64
+    step: u64
 }
 
-/// The numbers of a run in one line.
-pub fn Outcome.line(o: Outcome) -> str {
-    let s = o.stats
-    let r = o.report
-    let policy = match s.policy { 0 => "other", 1 => "fifo", 2 => "rr", _ => "unknown" }
-    let average = s.work_total_ns / std.num.max(s.calls, 1)
-    "quantum ${s.quantum_min}..${s.quantum_max}, calls ${s.calls}, xruns ${s.xruns}, skipped ${s.skipped}, late ${s.late}, work max ${s.work_max_ns} ns avg $average ns, policy $policy ${s.priority}, allocating blocks ${s.allocated}, commands sent ${r.sent} applied ${r.applied} rejected ${r.rejected}, meter ${o.meter.peak} from command ${o.meter.sequence}, held peak ${o.peak}"
+/// Sends a command every 2 ms for `millis`, and now and then more than the queue holds.
+priv fn Interface.play(mut i: Interface, millis: u64) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + millis * 1_000_000
+    while std.sys.Clock.now() < end {
+        i.step = i.step + 1
+        for _ in 0..(if i.step % 100 == 0 { CAPACITY * 2 } else { 1 }) {
+            if i.controls.set_gain(gain_for(i.sent + 1)) { i.sent = i.sent + 1 }
+        }
+        i.look()
+    }
+}
+
+/// Waits 2 ms, then reads both meters.
+priv fn Interface.look(mut i: Interface) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(2))
+    let meter = i.controls.meter()
+    if meter.peak != gain_for(meter.sequence.to_u64()) { i.seen.torn = i.seen.torn + 1 }
+    i.seen.meter = meter
+    i.seen.peak = std.num.max(i.seen.peak, i.controls.take_peak())
+}
+
+/// Waits until the audio thread has applied everything, up to five seconds.
+priv fn Interface.settle(mut i: Interface) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + 5_000_000_000
+    while i.seen.meter.sequence != i.sent.to_u32() && std.sys.Clock.now() < end { i.look() }
+}
+
+/// A whole run: waits for the first block, plays one second in which the graph may still change
+/// its buffer size, then measures `seconds`. Gives up when no block comes.
+priv fn Interface.run(mut i: Interface, seconds: u64) needs { std.sys.Clock } {
+    if i.controls.set_gain(gain_for(1)) { i.sent = 1 }
+    i.settle()
+    if i.seen.meter.sequence == 0 { return }
+    i.play(1000)
+    let start = std.sys.Clock.now()
+    i.controls.measure(true)
+    i.play(seconds * 1000)
+    i.controls.measure(false)
+    i.seen.measured_ns = std.sys.Clock.now() - start
+    i.settle()
 }
 
 /// Runs `audio_exchange [frames] [seconds]`: changes a parameter all the time while PipeWire plays a
@@ -136,21 +168,25 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { 
         std.sys.Stdio.eprintln("usage: audio-exchange [frames 16-8192] [seconds 1-3600]")
         return 2
     }
-    let controls = Controls.open(CAPACITY)?
-    let stats = Stats {}
-    let (started, meter, peak, torn) = provide { Pipewire } {
-        let started = Pipewire.start(controls.handle(), frames)
-        let (meter, peak, torn) = if started == 0 { drive(mut controls, seconds) } else { (Meter { sequence: 0, peak: 0.0 }, 0.0f32, 0u64) }
+    let interface = Interface { controls: Controls.open(CAPACITY)?, seen: Seen {}, sent: 0, step: 0 }
+    let name: [u8; 64] = [0u8; 64]
+    let priority: i32 = 0
+    let (started, policy, length, unfilled) = provide { Pipewire } {
+        let started = Pipewire.start(interface.controls.handle(), frames)
+        if started == 0 { interface.run(seconds) }
+        let policy = Pipewire.policy(mut priority)
+        let length = Pipewire.clock_name(mut name)
         // The audio thread has to be gone before `close` frees what it uses.
-        Pipewire.stop(mut stats)
-        (started, meter, peak, torn)
+        (started, policy, length, Pipewire.stop())
     }
+    let Interface { controls, seen, .. } = move interface
     let report = controls.close()
     if started != 0 {
         std.sys.Stdio.eprintln("PipeWire did not start: error $started")
         return 1
     }
-    let outcome = Outcome { frames, stats: move stats, report, meter, peak, torn }
+    let clock = std.text.from_utf8_slice(name[0..length.to_u64()]) ?? "?"
+    let outcome = Outcome { frames, report, device: Device { policy, priority, clock, unfilled }, seen }
     std.sys.Stdio.write_out("${outcome.line()}\n")?
     let problems = outcome.problems()
     for problem in problems { std.sys.Stdio.eprintln("problem: $problem") }

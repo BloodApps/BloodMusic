@@ -1,7 +1,12 @@
 namespace audio_exchange
 
-/// Frames of the short stereo block that most tests render.
-priv const FRAMES: u64 = 128
+/// Test code in allocations.c.
+priv extern service Probe {
+    /// Runs `blocks` whole cycles on a new thread that Blood knows nothing about, like PipeWire's.
+    /// Answers how often that thread got or gave back memory, from Blood, the C library or the kernel.
+    /// `provoke` adds a `malloc` with 1 and an `mmap` with 2 to each cycle, to test the counter.
+    fn run(handle: u64, blocks: u64, provoke: i32) -> u64 = "audio_exchange_probe"
+}
 
 test "a parameter change sets the metered level, and the output stays silent" {
     let controls = Controls.open(8)?
@@ -63,7 +68,7 @@ test "a stale handle is refused and leaves silence" {
     for sample in out { assert sample == 0.0 }
 }
 
-test "the audio side never allocates" {
+test "Blood's heap is not used by a block" {
     let controls = Controls.open(64)?
     let out: [f32; 256] = [0.0f32; 256]
     for block in 0..1000 {
@@ -76,9 +81,40 @@ test "the audio side never allocates" {
     assert controls.close().is_intact()
     // The counter does move when something allocates.
     let before = std.perf.heap_allocs()
-    let block: Vec<f32> = Vec.with_capacity(FRAMES)
+    let block: Vec<f32> = Vec.with_capacity(128)
     assert std.perf.heap_allocs() > before
     assert block.is_empty()
+}
+
+test "a foreign audio thread gets no memory from anywhere" {
+    let controls = Controls.open(64)?
+    for i in 0..10 { assert controls.set_gain(gain_for(i + 1)) }
+    controls.measure(true)
+    provide { Probe } {
+        assert Probe.run(controls.handle(), 100, 0) == 0
+        // The counter does move when something allocates or frees, maps or unmaps.
+        assert Probe.run(controls.handle(), 100, 1) == 200
+        assert Probe.run(controls.handle(), 100, 2) == 200
+    }
+    let report = controls.close()
+    assert report.applied == 10
+    assert report.stats.calls == 300
+}
+
+test "cycles count only while the interface measures" {
+    let controls = Controls.open(4)?
+    began(controls.handle(), 1, RATE, 0, 128, 0, 0 * 20_833)
+    ended(controls.handle(), 0, 1000, true)
+    controls.measure(true)
+    began(controls.handle(), 1, RATE, 256, 128, 0, 256 * 20_833)
+    ended(controls.handle(), 256, 256 * 20_833 + 1000, true)
+    controls.measure(false)
+    began(controls.handle(), 1, RATE, 1280, 128, 0, 1280 * 20_833)
+    let stats = controls.close().stats
+    assert stats.calls == 1
+    assert stats.dropouts == 1
+    assert stats.allocating == 1
+    assert stats.work_max_ns == 1000
 }
 
 @timeout(ms: 60000)
