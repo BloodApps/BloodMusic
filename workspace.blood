@@ -1,5 +1,5 @@
 Workspace {
     members: ["app", "experiments/audio-exchange", "experiments/plugin-host", "experiments/plugin-host/core"]
     // Pins the compiler version. setup.sh reads this line, too. BloodTheme pins the same one.
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
 }
