@@ -6,6 +6,8 @@ BloodMusic is a desktop music app to make beats, layer samples, play VST3 and CL
 
 Planned and designed, not built yet. There is nothing to install or run. The plan and the approved screens are in [docs/PLAN.md](docs/PLAN.md).
 
+The two folders in [`experiments/`](experiments) are throwaway tests for the plan: the data exchange with the audio thread, and a small VST3 host. The program in `app/` only prints its name.
+
 ## Systems
 
 Linux with PipeWire first, later Windows, and macOS 15 or newer on Apple Silicon.
