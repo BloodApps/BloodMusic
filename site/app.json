@@ -1,0 +1,115 @@
+{
+  "name": "BloodMusic",
+  "status": "build",
+  "source": "https://github.com/BloodApps/BloodMusic",
+  "shot": {
+    "light": "light.webp",
+    "dark": "dark.webp",
+    "width": 1920,
+    "height": 1200
+  },
+  "en": {
+    "title": "Make your own songs",
+    "description": "A desktop app for people who make their own music: beats as direct as a step sequencer, tracks and effects in one tidy window. It is planned and designed, not built yet.",
+    "shot": {
+      "alt": "The arrangement view of BloodMusic: tracks for drums, bass, instruments and vocals, each group in its own colour, with clips, two automation lanes and a library on the right.",
+      "caption": "Preview of the design with invented data. The app is not built yet, and the design is in German."
+    },
+    "features": [
+      {
+        "title": "Beatmaker and piano roll",
+        "text": "Build beats on a step grid and write melodies and bass lines note by note.",
+        "planned": true
+      },
+      {
+        "title": "Samples",
+        "text": "Drag samples in, layer them, fade them with handles and slice them by hits, by grid or by hand.",
+        "planned": true
+      },
+      {
+        "title": "One window",
+        "text": "Tracks in coloured groups, with mixer, effects and automation folding out under each track.",
+        "planned": true
+      },
+      {
+        "title": "Plugins",
+        "text": "VST3 and CLAP instruments and effects, each in a process of its own, and own effects such as a filter and a limiter.",
+        "planned": true
+      },
+      {
+        "title": "Recording and export",
+        "text": "Record audio, play with a MIDI keyboard or controller and export the song as WAV.",
+        "planned": true
+      },
+      {
+        "title": "Control through MCP",
+        "text": "An assistant can do what you can click. It stays on your computer and is off until you turn it on.",
+        "planned": true
+      }
+    ],
+    "requirements": [
+      "Linux with PipeWire first; later Windows, and macOS 15 or newer on Apple Silicon",
+      "To run the checks today: x86-64 Linux, Clang 16 or newer and the PipeWire development files"
+    ],
+    "try": {
+      "steps": [
+        "There is nothing to install yet: the program only prints its name.",
+        "To follow the work, get the source and run the checks. They also build the program."
+      ],
+      "code": "git clone https://github.com/BloodApps/BloodMusic\ncd BloodMusic\n./check.sh\n./build/bloodmusic"
+    },
+    "join": "Do you make music? Tell us what your music app has to do better, or help to build it. Issues and pull requests are on GitHub."
+  },
+  "de": {
+    "title": "Mach deine eigenen Songs",
+    "description": "Eine Desktop-App für alle, die selbst Musik machen: Beats so direkt wie mit einem Step-Sequencer, Spuren und Effekte in einem aufgeräumten Fenster. Sie ist geplant und gestaltet, aber noch nicht gebaut.",
+    "shot": {
+      "alt": "Das Arrangement von BloodMusic: Spuren für Drums, Bass, Instrumente und Gesang, jede Gruppe in ihrer Farbe, mit Clips, zwei Automationsspuren und einer Bibliothek rechts.",
+      "caption": "Vorschau des Entwurfs mit erfundenen Daten. Die App ist noch nicht gebaut."
+    },
+    "features": [
+      {
+        "title": "Beatmaker und Piano Roll",
+        "text": "Beats im Schrittraster bauen und Melodien und Basslinien Note für Note schreiben.",
+        "planned": true
+      },
+      {
+        "title": "Samples",
+        "text": "Samples hineinziehen, schichten, mit Griffen ein- und ausblenden und nach Anschlägen, Raster oder von Hand zerschneiden.",
+        "planned": true
+      },
+      {
+        "title": "Ein Fenster",
+        "text": "Spuren in farbigen Gruppen; Mixer, Effekte und Automation klappen unter jeder Spur auf.",
+        "planned": true
+      },
+      {
+        "title": "Plugins",
+        "text": "Instrumente und Effekte als VST3 und CLAP, jedes in einem eigenen Prozess, und eigene Effekte wie Filter und Limiter.",
+        "planned": true
+      },
+      {
+        "title": "Aufnahme und Export",
+        "text": "Audio aufnehmen, mit MIDI-Keyboard oder Controller spielen und den Song als WAV exportieren.",
+        "planned": true
+      },
+      {
+        "title": "Steuerung über MCP",
+        "text": "Ein Assistent kann alles, was du anklicken kannst. Das bleibt auf deinem Rechner und ist aus, bis du es einschaltest.",
+        "planned": true
+      }
+    ],
+    "requirements": [
+      "Zuerst Linux mit PipeWire; später Windows und macOS ab 15 auf Apple Silicon",
+      "Um heute die Prüfungen laufen zu lassen: x86-64-Linux, Clang ab 16 und die Entwicklerdateien von PipeWire"
+    ],
+    "try": {
+      "steps": [
+        "Zu installieren gibt es noch nichts: Das Programm gibt nur seinen Namen aus.",
+        "Um die Arbeit zu verfolgen, hol dir den Quelltext und starte die Prüfungen. Sie bauen auch das Programm."
+      ],
+      "code": "git clone https://github.com/BloodApps/BloodMusic\ncd BloodMusic\n./check.sh\n./build/bloodmusic"
+    },
+    "join": "Machst du Musik? Sag uns, was deine Musik-App besser können muss, oder bau mit. Issues und Pull Requests sind auf GitHub."
+  }
+}

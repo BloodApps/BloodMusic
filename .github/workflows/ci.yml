@@ -21,3 +21,15 @@ jobs:
       os: '["ubuntu-24.04"]'
       # Headers for experiments/audio-exchange.
       apt: libpipewire-0.3-dev
+  site:
+    # The website in site/. The build stops when a text or picture is missing or wrong.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the website
+        run: |
+          sh site/build.sh _site
+          test -f _site/index.html -a -f _site/de/index.html -a -f _site/404.html

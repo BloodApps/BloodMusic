@@ -12,6 +12,10 @@ The two folders in [`experiments/`](experiments) are throwaway tests for the pla
 
 Linux with PipeWire first, later Windows, and macOS 15 or newer on Apple Silicon.
 
+## Website
+
+[`site/`](site) holds the texts and pictures of the website, in English and German, for `bloodmusic.bloodapps.org`. It is not published yet. The layout comes from the template of [BloodTheme](https://github.com/BloodApps/BloodTheme/tree/main/web). Build it with `sh site/build.sh`, then look at it with `python3 -m http.server -d _site`.
+
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under the [MIT License](LICENSE).
