@@ -1,6 +1,6 @@
 # BloodMusic: plan
 
-Plan approved on 2026-12-31. Screens approved on 2026-12-31 as a starting point; the theme will still change with BloodTheme.
+Plan approved on 2026-12-31. Screens approved on 2026-12-31 as a starting point, and again on 2027-01-01 after they were redrawn in the current BloodTheme.
 
 ## Purpose
 
@@ -118,7 +118,7 @@ A small host in Blood with a C layer ([experiments/plugin-host](../experiments/p
 
 ## Screens
 
-All data in the pictures is made up, and plugin names are placeholders.
+All data in the pictures is made up, and plugin names are placeholders. The app draws its own window frame: the navigation on the left, the transport and the window buttons at the top, and in the arrangement a library on the right that can be hidden.
 
 | Screen | Picture |
 |---|---|
