@@ -16,14 +16,8 @@ concurrency:
 jobs:
   blood:
     # Linux is the first system of the app. Other systems join with their stage, see docs/PLAN.md.
-    name: blood (ubuntu-24.04)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Install the PipeWire headers for experiments/audio-exchange
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev
-      - name: Check, lint, test and build
-        run: ./check.sh
+    uses: BloodApps/.github/.github/workflows/blood-check.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      # Headers for experiments/audio-exchange.
+      apt: libpipewire-0.3-dev
